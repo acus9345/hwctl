@@ -1,0 +1,13 @@
+[package]
+name = "hwctl-ble"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Bluetooth LE discovery, GATT sensor reading, and gated writes backend for hwctl"
+
+[lints]
+workspace = true
+
+[dependencies]
+hwctl-core.workspace = true

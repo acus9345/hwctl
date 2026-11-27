@@ -1,0 +1,13 @@
+[package]
+name = "hwctl-usb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure-Rust USB enumeration and safe transfer backend for hwctl"
+
+[lints]
+workspace = true
+
+[dependencies]
+hwctl-core.workspace = true
