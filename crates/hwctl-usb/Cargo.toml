@@ -10,4 +10,7 @@ description = "Pure-Rust USB enumeration and safe transfer backend for hwctl"
 workspace = true
 
 [dependencies]
+hex.workspace = true
 hwctl-core.workspace = true
+nusb = "0.2"
+serde_json.workspace = true
