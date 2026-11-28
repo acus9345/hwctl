@@ -10,4 +10,12 @@ description = "Serial port discovery, sensor reading, and board flashing backend
 workspace = true
 
 [dependencies]
+hex.workspace = true
 hwctl-core.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+serialport = { version = "4", default-features = false }
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
