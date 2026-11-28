@@ -1,6 +1,6 @@
 # hwctl
 
-[English](README.md)
+[English](https://github.com/acus9345/hwctl/blob/main/README.md)
 
 面向序列埠、USB 裝置、低功耗藍牙（BLE）與印表機的 Rust 命令列工具及 stdio MCP 伺服器。
 
@@ -102,4 +102,4 @@ hwctl mcp
 
 ## 授權
 
-MIT — 詳見 [LICENSE](LICENSE)。
+MIT — 詳見 [LICENSE](https://github.com/acus9345/hwctl/blob/main/LICENSE)。

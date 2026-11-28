@@ -1,6 +1,6 @@
 # hwctl
 
-[繁體中文](README_zh.md)
+[繁體中文](https://github.com/acus9345/hwctl/blob/main/README_zh.md)
 
 A Rust CLI and stdio MCP server for serial ports, USB devices, Bluetooth LE peripherals, and printers.
 
@@ -102,4 +102,4 @@ Errors return `"ok": false` with `error.code`, `error.message`, optional `error.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/acus9345/hwctl/blob/main/LICENSE).
