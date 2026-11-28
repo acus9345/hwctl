@@ -10,8 +10,15 @@ description = "Agent-first hardware & devices CLI and MCP server for serial, USB
 workspace = true
 
 [dependencies]
+clap.workspace = true
+hwctl-ble.workspace = true
 hwctl-core.workspace = true
+hwctl-printer.workspace = true
 hwctl-serial.workspace = true
 hwctl-usb.workspace = true
-hwctl-ble.workspace = true
-hwctl-printer.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
