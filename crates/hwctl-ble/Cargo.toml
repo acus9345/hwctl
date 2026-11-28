@@ -2,9 +2,15 @@
 name = "hwctl-ble"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
 description = "Bluetooth LE discovery, GATT sensor reading, and gated writes backend for hwctl"
+keywords = ["bluetooth", "ble", "gatt", "sensors", "hardware"]
+categories = ["hardware-support"]
 
 [lints]
 workspace = true

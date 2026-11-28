@@ -2,9 +2,15 @@
 name = "hwctl-serial"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
 description = "Serial port discovery, sensor reading, and board flashing backend for hwctl"
+keywords = ["serial", "uart", "flash", "uf2", "hardware"]
+categories = ["hardware-support", "embedded"]
 
 [lints]
 workspace = true

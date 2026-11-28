@@ -1,5 +1,7 @@
 # hwctl
 
+[繁體中文](README_zh.md)
+
 A Rust CLI and stdio MCP server for serial ports, USB devices, Bluetooth LE peripherals, and printers.
 
 ## What it does
@@ -17,7 +19,13 @@ A Rust CLI and stdio MCP server for serial ports, USB devices, Bluetooth LE peri
 - **USB class guardrails:** raw USB writes block HID, Hub, Audio, and Network/Wireless classes unless `--allow-system-device` is set. Tunnel adapters (`sing-box`, `wintun`, `tap-windows`) are always blocked.
 - **Bounded I/O:** every blocking read, scan, subscription, and flash command enforces a timeout (`--timeout-ms`).
 
-## Build
+## Install and build
+
+```bash
+cargo install hwctl
+```
+
+Or build from source:
 
 ```bash
 cargo build --release -p hwctl
@@ -91,3 +99,7 @@ Errors return `"ok": false` with `error.code`, `error.message`, optional `error.
 
 - Live hardware actions require host OS permissions (COM port access, WinUSB/udev permissions for raw USB transfers, enabled Bluetooth adapter, installed print spooler).
 - External board flashing depends on the corresponding host CLI (`esptool`, `avrdude`, `probe-rs`, `arduino-cli`, `dfu-util`, `stm32flash`, `bossac`, or `picotool`) unless using built-in UF2 copy.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
