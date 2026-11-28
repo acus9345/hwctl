@@ -233,9 +233,10 @@ impl BlePeripheralHandle for BtleplugPeripheralHandle {
     }
 
     async fn disconnect(&self) -> HwResult<()> {
-        self.peripheral
-            .disconnect()
+        const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+        tokio::time::timeout(CLEANUP_TIMEOUT, self.peripheral.disconnect())
             .await
+            .map_err(|_| HwError::timeout("ble.disconnect", duration_to_ms(CLEANUP_TIMEOUT)))?
             .map_err(|e| map_btleplug_error("ble.disconnect", e))
     }
 
@@ -333,10 +334,11 @@ impl BlePeripheralHandle for BtleplugPeripheralHandle {
     }
 
     async fn unsubscribe(&self, service_uuid: Uuid, char_uuid: Uuid) -> HwResult<()> {
+        const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
         let ch = self.find_characteristic(service_uuid, char_uuid)?;
-        self.peripheral
-            .unsubscribe(&ch)
+        tokio::time::timeout(CLEANUP_TIMEOUT, self.peripheral.unsubscribe(&ch))
             .await
+            .map_err(|_| HwError::timeout("ble.unsubscribe", duration_to_ms(CLEANUP_TIMEOUT)))?
             .map_err(|e| map_btleplug_error("ble.unsubscribe", e))
     }
 }

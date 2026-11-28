@@ -176,7 +176,11 @@ impl AppContext {
     /// enumerated serial ports when possible.
     pub fn resolve_serial_target(&self, raw: &str, allow_path_or_unlisted: bool) -> HwResult<String> {
         let expanded = expand_alias(raw, &self.config.aliases)?;
-        if allow_path_or_unlisted && Path::new(&expanded).is_dir() {
+        if allow_path_or_unlisted
+            && (expanded.eq_ignore_ascii_case("auto")
+                || expanded.eq_ignore_ascii_case("uf2")
+                || Path::new(&expanded).is_dir())
+        {
             return Ok(expanded);
         }
 
@@ -243,10 +247,14 @@ impl AppContext {
                         if let Some(powered) = adapter.powered {
                             metadata.insert("powered".to_string(), powered.to_string());
                         }
+                        let adapter_suffix = adapter
+                            .id
+                            .strip_prefix("ble-adapter:")
+                            .unwrap_or(&adapter.id);
                         devices.push(DeviceSummary {
                             id: DeviceSummary::canonical_id(
                                 DeviceKind::Ble,
-                                &format!("adapter:{}", adapter.id),
+                                &format!("adapter:{adapter_suffix}"),
                             ),
                             kind: DeviceKind::Ble,
                             name: adapter.name,

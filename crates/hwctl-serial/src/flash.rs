@@ -795,6 +795,69 @@ fn resolve_uf2_drive(target: &str, env: &dyn FlashEnvironment) -> HwResult<Uf2Dr
     })
 }
 
+/// Windows batch/shell metacharacters rejected in external flasher argv operands
+/// because `.CMD`/`.BAT` shims on `PATHEXT` invoke `cmd.exe`.
+const UNSAFE_BATCH_CHARS: &[char] = &['&', '|', '<', '>', '%', '!', '^', '"'];
+
+fn reject_control_or_batch_chars(label: &str, value: &str) -> HwResult<()> {
+    if let Some(bad) = value
+        .chars()
+        .find(|c| c.is_control() || UNSAFE_BATCH_CHARS.contains(c))
+    {
+        return Err(HwError::invalid_input_with_hint(
+            format!("{label} contains disallowed character {:?}", bad),
+            "Remove control characters and shell/batch metacharacters (& | < > % ! ^ \").",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_external_operand(label: &str, value: &str) -> HwResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(HwError::invalid_input(format!("{label} cannot be empty")));
+    }
+    if trimmed.starts_with('-') {
+        return Err(HwError::invalid_input_with_hint(
+            format!("{label} ('{trimmed}') cannot start with '-'"),
+            "Leading '-' is rejected to prevent flag injection into external flash tools.",
+        ));
+    }
+    reject_control_or_batch_chars(label, trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+fn validate_and_normalize_firmware_arg(path: &Path, tool: FlashToolKind) -> HwResult<String> {
+    let raw = path.to_string_lossy().to_string();
+    if raw.trim().is_empty() {
+        return Err(HwError::invalid_input("firmware path cannot be empty"));
+    }
+    reject_control_or_batch_chars("firmware path", &raw)?;
+
+    if tool == FlashToolKind::Avrdude {
+        // avrdude `-U flash:w:<path>:<fmt>` uses `:` as a field delimiter.
+        // Only allow a Windows drive letter prefix like `C:\` or `C:/`.
+        let bytes = raw.as_bytes();
+        let has_drive_prefix = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        let rest = if has_drive_prefix { &raw[2..] } else { &raw };
+        if rest.contains(':') {
+            return Err(HwError::invalid_input_with_hint(
+                format!("avrdude firmware path '{raw}' cannot contain ':' outside a Windows drive prefix"),
+                "Rename or copy the firmware file to a path without ':' characters.",
+            ));
+        }
+    }
+
+    if path.is_relative() && raw.starts_with('-') {
+        Ok(format!("./{raw}"))
+    } else {
+        Ok(raw)
+    }
+}
+
 fn build_external_argv(
     tool: FlashToolKind,
     binary: &str,
@@ -804,7 +867,14 @@ fn build_external_argv(
     fw_ext: Option<&str>,
     notes: &mut Vec<String>,
 ) -> HwResult<Vec<String>> {
-    let firmware = req.firmware_path.to_string_lossy().to_string();
+    if req.baud_rate == Some(0) {
+        return Err(HwError::invalid_input_with_hint(
+            "flash baud_rate must be greater than 0",
+            "Omit --baud to use the tool default or specify a positive baud rate (e.g. 115200).",
+        ));
+    }
+
+    let firmware = validate_and_normalize_firmware_arg(&req.firmware_path, tool)?;
     let require_port = |tool_name: &str| -> HwResult<String> {
         if target.is_empty() || target.eq_ignore_ascii_case("auto") {
             return Err(HwError::invalid_input_with_hint(
@@ -812,18 +882,18 @@ fn build_external_argv(
                 "Pass a serial port such as COM3 or /dev/ttyUSB0.",
             ));
         }
-        Ok(target.to_string())
+        validate_external_operand("target", target)
     };
 
     let argv = match tool {
         FlashToolKind::Esptool => {
             let port = require_port("esptool")?;
-            let chip = req.chip.as_deref().unwrap_or("auto");
+            let chip = validate_external_operand("chip", req.chip.as_deref().unwrap_or("auto"))?;
             let baud = req.baud_rate.unwrap_or(460_800).to_string();
             vec![
                 binary.to_string(),
                 "--chip".to_string(),
-                chip.to_string(),
+                chip,
                 "--port".to_string(),
                 port,
                 "--baud".to_string(),
@@ -836,7 +906,8 @@ fn build_external_argv(
         }
         FlashToolKind::Avrdude => {
             let port = require_port("avrdude")?;
-            let chip = req.chip.as_deref().unwrap_or("atmega328p");
+            let chip =
+                validate_external_operand("chip", req.chip.as_deref().unwrap_or("atmega328p"))?;
             let baud = req.baud_rate.unwrap_or(115_200).to_string();
             let format_flag = match fw_ext {
                 Some("bin") => "r",
@@ -845,7 +916,7 @@ fn build_external_argv(
             vec![
                 binary.to_string(),
                 "-p".to_string(),
-                chip.to_string(),
+                chip,
                 "-c".to_string(),
                 "arduino".to_string(),
                 "-P".to_string(),
@@ -858,43 +929,46 @@ fn build_external_argv(
             ]
         }
         FlashToolKind::ProbeRs => {
-            let chip = req.chip.as_deref().ok_or_else(|| {
+            let chip_raw = req.chip.as_deref().ok_or_else(|| {
                 HwError::invalid_input_with_hint(
                     "probe-rs requires --chip (e.g. STM32F401RETx or RP2040)",
                     "Pass --chip <TARGET_CHIP> when flashing with probe-rs.",
                 )
             })?;
+            let chip = validate_external_operand("chip", chip_raw)?;
             let mut args = vec![
                 binary.to_string(),
                 "download".to_string(),
                 "--chip".to_string(),
-                chip.to_string(),
+                chip,
             ];
             if !target.is_empty()
                 && !target.eq_ignore_ascii_case("auto")
                 && !looks_like_serial_port(target)
             {
+                let probe = validate_external_operand("target", target)?;
                 args.push("--probe".to_string());
-                args.push(target.to_string());
+                args.push(probe);
             }
             args.push(firmware);
             args
         }
         FlashToolKind::ArduinoCli => {
             let port = require_port("arduino-cli")?;
-            let fqbn = req.fqbn.as_deref().ok_or_else(|| {
+            let fqbn_raw = req.fqbn.as_deref().ok_or_else(|| {
                 HwError::invalid_input_with_hint(
                     "arduino-cli requires --fqbn (e.g. arduino:avr:uno)",
                     "Pass --fqbn <BOARD_FQBN> when flashing with arduino-cli.",
                 )
             })?;
+            let fqbn = validate_external_operand("fqbn", fqbn_raw)?;
             vec![
                 binary.to_string(),
                 "upload".to_string(),
                 "-p".to_string(),
                 port,
                 "--fqbn".to_string(),
-                fqbn.to_string(),
+                fqbn,
                 "--input-file".to_string(),
                 firmware,
             ]
@@ -1150,12 +1224,11 @@ pub fn run_process_bounded(argv: &[String], timeout: Duration) -> HwResult<Comma
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some(h) = stdout_handle {
-                        let _ = h.join();
-                    }
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
+                    // Detach pipe reader threads on timeout instead of blocking on `join()`:
+                    // a grandchild process spawned by a flasher or `.cmd`/`.bat` shim may keep
+                    // stdout/stderr open after the immediate child is killed.
+                    drop(stdout_handle);
+                    drop(stderr_handle);
                     return Err(HwError::timeout(
                         format!("command '{program}'"),
                         timeout.as_millis() as u64,
@@ -1209,4 +1282,44 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(mut reader: R) -> thread::Join
         }
         out
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firmware_arg_validation_handles_leading_dash_and_avrdude_colons() {
+        // Leading '-' on relative path is normalized with './'
+        assert_eq!(
+            validate_and_normalize_firmware_arg(Path::new("-fw.bin"), FlashToolKind::Esptool)
+                .unwrap(),
+            "./-fw.bin"
+        );
+        // Windows drive letter colon is allowed for avrdude
+        assert_eq!(
+            validate_and_normalize_firmware_arg(
+                Path::new(r"C:\builds\blink.hex"),
+                FlashToolKind::Avrdude
+            )
+            .unwrap(),
+            r"C:\builds\blink.hex"
+        );
+        // Non-drive colon is rejected for avrdude
+        assert!(matches!(
+            validate_and_normalize_firmware_arg(
+                Path::new(r"C:\builds\a:b.hex"),
+                FlashToolKind::Avrdude
+            ),
+            Err(HwError::InvalidInput { .. })
+        ));
+        // Batch metacharacters rejected in firmware paths
+        assert!(matches!(
+            validate_and_normalize_firmware_arg(
+                Path::new("fw&evil.bin"),
+                FlashToolKind::Esptool
+            ),
+            Err(HwError::InvalidInput { .. })
+        ));
+    }
 }

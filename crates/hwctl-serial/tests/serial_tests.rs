@@ -1034,6 +1034,126 @@ fn flash_rejects_missing_or_directory_firmware() {
     assert!(matches!(dir_fw, Err(HwError::InvalidInput { .. })));
 }
 
+#[test]
+fn flash_argv_rejects_flag_injection_batch_metachars_bad_baud_and_avrdude_colon() {
+    let tmp = TempDir::new().unwrap();
+    let good_fw = tmp.path().join("app.bin");
+    fs::write(&good_fw, b"firmware-bytes").unwrap();
+
+    let backend = SerialPortBackend::with_components(
+        Arc::new(MockSerialTransport::default()),
+        Arc::new(MockFlashEnvironment::default()),
+    );
+
+    // Leading '-' flag injection in target, chip, fqbn
+    assert!(matches!(
+        backend.flash(
+            &FlashRequest {
+                target: "--erase-all".to_string(),
+                firmware_path: good_fw.clone(),
+                board: BoardFamily::Stm32,
+                tool: FlashToolKind::Stm32flash,
+                baud_rate: None,
+                fqbn: None,
+                chip: None,
+                timeout_ms: 5_000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::InvalidInput { .. })
+    ));
+
+    assert!(matches!(
+        backend.flash(
+            &FlashRequest {
+                target: "COM3".to_string(),
+                firmware_path: good_fw.clone(),
+                board: BoardFamily::Esp32,
+                tool: FlashToolKind::Esptool,
+                baud_rate: None,
+                fqbn: None,
+                chip: Some("--before=no_reset".to_string()),
+                timeout_ms: 5_000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::InvalidInput { .. })
+    ));
+
+    assert!(matches!(
+        backend.flash(
+            &FlashRequest {
+                target: "COM3".to_string(),
+                firmware_path: good_fw.clone(),
+                board: BoardFamily::Arduino,
+                tool: FlashToolKind::ArduinoCli,
+                baud_rate: None,
+                fqbn: Some("-v".to_string()),
+                chip: None,
+                timeout_ms: 5_000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::InvalidInput { .. })
+    ));
+
+    // Batch metacharacters rejected
+    assert!(matches!(
+        backend.flash(
+            &FlashRequest {
+                target: "COM3&calc".to_string(),
+                firmware_path: good_fw.clone(),
+                board: BoardFamily::Esp32,
+                tool: FlashToolKind::Esptool,
+                baud_rate: None,
+                fqbn: None,
+                chip: None,
+                timeout_ms: 5_000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::InvalidInput { .. })
+    ));
+
+    // baud_rate == Some(0) rejected
+    assert!(matches!(
+        backend.flash(
+            &FlashRequest {
+                target: "COM3".to_string(),
+                firmware_path: good_fw.clone(),
+                board: BoardFamily::Esp32,
+                tool: FlashToolKind::Esptool,
+                baud_rate: Some(0),
+                fqbn: None,
+                chip: None,
+                timeout_ms: 5_000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::InvalidInput { .. })
+    ));
+
+    // Large write payload truncates preview.details["raw_hex"]
+    let big_payload = vec![0xABu8; 1024];
+    let dry = backend
+        .write(
+            &SerialWriteRequest {
+                port: "COM3".to_string(),
+                baud_rate: 115_200,
+                payload: big_payload,
+                newline: NewlineMode::None,
+                timeout_ms: 1_000,
+            },
+            ApplyMode::DryRun,
+        )
+        .unwrap();
+    let raw_hex = dry.preview.unwrap().details["raw_hex"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(raw_hex.contains("... (+768 bytes)"));
+}
+
 // ============================================================================
 // Read-Only Live Smoke Tests (never writes to physical hardware)
 // ============================================================================

@@ -643,6 +643,105 @@ fn control_in_and_out_dry_run_apply_and_validation() {
 }
 
 #[test]
+fn usb_safety_fail_closed_adr006_read_network_strings_and_override_detail() {
+    // 1. Class 0x00 with no enumerated interfaces fails closed unless --allow-system-device
+    let mut mystery = MockUsbDevice::new("bus1", 2, 0x1234, 0x5678, 0x00);
+    mystery.info.manufacturer = Some("Acme".to_string());
+    mystery.info.product = Some("Opaque Device".to_string());
+
+    // 2. Vendor-class device with network keyword only in manufacturer string
+    let mut vendor_nic = MockUsbDevice::new("bus1", 3, 0x0BDA, 0x8153, 0xFF);
+    vendor_nic.info.manufacturer = Some("Realtek Ethernet NIC".to_string());
+    vendor_nic.info.product = Some("USB 3.0 Adapter".to_string());
+
+    // 3. ADR-006 protected tunnel adapter (must be blocked on read too!)
+    let mut tunnel = MockUsbDevice::new("bus1", 4, 0x9999, 0x0001, 0xFF);
+    tunnel.info.manufacturer = Some("Proxy".to_string());
+    tunnel.info.product = Some("sing-box WinTUN".to_string());
+
+    // 4. Composite HID device (0x00 device class, 0x03 HID interface)
+    let mut hid_mouse = MockUsbDevice::new("bus1", 5, 0x17EF, 0x6187, 0x00);
+    hid_mouse.info.manufacturer = Some("Lenovo".to_string());
+    hid_mouse.info.product = Some("Gaming Mouse".to_string());
+    hid_mouse.info.interfaces = vec![UsbClassDescriptor::new(0x03, 0x01, 0x02)];
+
+    let transport = Arc::new(MockUsbTransport::new(vec![
+        mystery, vendor_nic, tunnel, hid_mouse,
+    ]));
+    let backend = NusbBackend::with_transport(transport);
+
+    // Fail-closed on class 0x00 + empty interfaces
+    assert!(matches!(
+        backend.write(
+            &UsbWriteRequest {
+                target: "1234:5678".to_string(),
+                interface: 0,
+                endpoint: 0x01,
+                payload: vec![1],
+                allow_system_device: false,
+                timeout_ms: 1000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::DeviceBlocked { .. })
+    ));
+
+    // Full-string network keyword check catches manufacturer string on class 0xFF
+    assert!(matches!(
+        backend.write(
+            &UsbWriteRequest {
+                target: "0bda:8153".to_string(),
+                interface: 0,
+                endpoint: 0x01,
+                payload: vec![1],
+                allow_system_device: false,
+                timeout_ms: 1000,
+            },
+            ApplyMode::DryRun
+        ),
+        Err(HwError::DeviceBlocked { .. })
+    ));
+
+    // ADR-006 unconditionally blocks usb read as well
+    assert!(matches!(
+        backend.read(&UsbReadRequest {
+            target: "9999:0001".to_string(),
+            interface: 0,
+            endpoint: 0x81,
+            length: 16,
+            timeout_ms: 1000,
+        }),
+        Err(HwError::DeviceBlocked { .. })
+    ));
+
+    // --allow-system-device dry-run preview reports the overridden HID interface class
+    let res = backend
+        .write(
+            &UsbWriteRequest {
+                target: "17ef:6187".to_string(),
+                interface: 0,
+                endpoint: 0x01,
+                payload: vec![1],
+                allow_system_device: true,
+                timeout_ms: 1000,
+            },
+            ApplyMode::DryRun,
+        )
+        .expect("allow_system_device dry-run should succeed on HID");
+    let preview = res.preview.expect("dry-run preview expected");
+    let policy_check = preview
+        .safety_checks
+        .iter()
+        .find(|c| c.name == "usb_class_policy")
+        .expect("usb_class_policy check expected");
+    assert!(
+        policy_check.detail.contains("0x03") && policy_check.detail.contains("HID"),
+        "expected overridden HID interface class in detail, got: {}",
+        policy_check.detail
+    );
+}
+
+#[test]
 fn live_readonly_enumeration_and_tree_smoke_test() {
     // Strictly read-only live smoke test: enumerates USB buses/devices and inspects
     // descriptors without ever claiming interfaces or issuing writes/control transfers.

@@ -15,6 +15,8 @@ pub const DEFAULT_DOTS_PER_MM: u32 = 8;
 pub const MAX_LABEL_DIMENSION_MM: u32 = 500;
 /// Maximum allowed copy count per print request.
 pub const MAX_COPIES: u32 = 1_000;
+/// Maximum allowed composed label payload size (64 MiB).
+pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 
 /// Rendered output produced by [`compose_label`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub fn compose_label(req: &LabelRequest) -> HwResult<RenderedLabel> {
         PrinterLanguage::Zpl => compose_zpl(req)?,
         PrinterLanguage::Tspl => compose_tspl(req)?,
         PrinterLanguage::EscPos => compose_escpos(req)?,
-        PrinterLanguage::Text => compose_text(req),
+        PrinterLanguage::Text => compose_text(req)?,
         PrinterLanguage::Raw => {
             return Err(HwError::invalid_input_with_hint(
                 "label composer does not support language 'raw'",
@@ -43,6 +45,16 @@ pub fn compose_label(req: &LabelRequest) -> HwResult<RenderedLabel> {
             ));
         }
     };
+
+    if bytes.len() > MAX_PAYLOAD_BYTES {
+        return Err(HwError::invalid_input_with_hint(
+            format!(
+                "composed label payload ({} bytes) exceeds limit ({MAX_PAYLOAD_BYTES} bytes)",
+                bytes.len()
+            ),
+            "Reduce label content or copy count.",
+        ));
+    }
 
     let human_preview = build_human_preview(req, &bytes);
     let payload_preview = format_payload_preview(&bytes, 256);
@@ -89,6 +101,15 @@ pub fn validate_label_request(req: &LabelRequest) -> HwResult<()> {
 
     if let Some(barcode) = req.barcode.as_deref() {
         validate_code128(barcode)?;
+    }
+
+    if let Some(qr) = req.qr.as_deref() {
+        if qr.trim().is_empty() {
+            return Err(HwError::invalid_input_with_hint(
+                "QR payload cannot be empty",
+                "Omit --qr or provide non-empty content.",
+            ));
+        }
     }
 
     Ok(())
@@ -157,6 +178,31 @@ fn zpl_field_data(input: &str) -> String {
     zpl_field_data_with_prefix("", input)
 }
 
+/// Escape ZPL `^BC` Code 128 invocation character (`>` -> `>0`) before applying
+/// standard ZPL command-prefix hex escaping (`^`, `~`, `\`).
+fn zpl_code128_field_data(barcode: &str) -> String {
+    let clean = sanitize_single_line(barcode);
+    let escaped_gt = clean.replace('>', ">0");
+    match zpl_hex_escape(&escaped_gt) {
+        Some(escaped) => format!("^FH\\^FD{escaped}^FS"),
+        None => format!("^FD{escaped_gt}^FS"),
+    }
+}
+
+/// Escape ESC/POS `GS k 73` Code 128 control character (`{` -> `{{`).
+fn escpos_code128_escape(barcode: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(barcode.len() + 4);
+    for &b in barcode.as_bytes() {
+        if b == b'{' {
+            out.push(b'{');
+            out.push(b'{');
+        } else {
+            out.push(b);
+        }
+    }
+    out
+}
+
 /// Escape text for TSPL quoted string literals (`"..."`).
 fn tspl_escape(input: &str) -> String {
     let clean = sanitize_single_line(input);
@@ -200,7 +246,7 @@ fn compose_zpl(req: &LabelRequest) -> HwResult<Vec<u8>> {
     }
 
     if let Some(barcode) = req.barcode.as_deref() {
-        let fd = zpl_field_data(barcode);
+        let fd = zpl_code128_field_data(barcode);
         let _ = writeln!(zpl, "^FO{margin_x},{cursor_y}^BY2,2,50^BCN,50,Y,N,N{fd}");
         cursor_y = cursor_y.saturating_add(82);
     }
@@ -302,13 +348,13 @@ fn compose_escpos(req: &LabelRequest) -> HwResult<Vec<u8>> {
         single.extend_from_slice(&[0x1D, 0x68, 60]);
         single.extend_from_slice(&[0x1D, 0x77, 2]);
         single.extend_from_slice(&[0x1D, 0x48, 2]);
-        // GS k 73 <n> {B <data> (Code128 Subset B)
-        let data_bytes = barcode.as_bytes();
+        // GS k 73 <n> {B <data> (Code128 Subset B; escape literal '{' as '{{')
+        let data_bytes = escpos_code128_escape(barcode);
         let total_len = u8::try_from(data_bytes.len() + 2).map_err(|_| {
-            HwError::invalid_input("ESC/POS Code128 barcode exceeds maximum 253 bytes")
+            HwError::invalid_input("ESC/POS Code128 barcode exceeds maximum 253 bytes after escaping")
         })?;
         single.extend_from_slice(&[0x1D, 0x6B, 73, total_len, b'{', b'B']);
-        single.extend_from_slice(data_bytes);
+        single.extend_from_slice(&data_bytes);
         single.push(b'\n');
     }
 
@@ -345,7 +391,19 @@ fn compose_escpos(req: &LabelRequest) -> HwResult<Vec<u8>> {
         return Ok(single);
     }
 
-    let mut out = Vec::with_capacity(single.len().saturating_mul(req.copies as usize));
+    let total = single
+        .len()
+        .checked_mul(req.copies as usize)
+        .filter(|&n| n <= MAX_PAYLOAD_BYTES)
+        .ok_or_else(|| {
+            HwError::invalid_input_with_hint(
+                format!(
+                    "expanded ESC/POS label payload exceeds limit ({MAX_PAYLOAD_BYTES} bytes)"
+                ),
+                "Reduce label content or copy count.",
+            )
+        })?;
+    let mut out = Vec::with_capacity(total);
     for _ in 0..req.copies {
         out.extend_from_slice(&single);
     }
@@ -353,7 +411,7 @@ fn compose_escpos(req: &LabelRequest) -> HwResult<Vec<u8>> {
 }
 
 /// Compose a plain-text label suitable for generic text printers or inspection.
-fn compose_text(req: &LabelRequest) -> Vec<u8> {
+fn compose_text(req: &LabelRequest) -> HwResult<Vec<u8>> {
     let cols = (req.width_mm as usize / 2).clamp(20, 64);
     let rule = "=".repeat(cols);
     let mut single = String::with_capacity(256);
@@ -376,17 +434,29 @@ fn compose_text(req: &LabelRequest) -> Vec<u8> {
     }
 
     if req.copies == 1 {
-        return single.into_bytes();
+        return Ok(single.into_bytes());
     }
 
-    let mut out = String::with_capacity(single.len().saturating_mul(req.copies as usize));
+    let sep_bytes = (req.copies as usize).saturating_sub(1);
+    let total = single
+        .len()
+        .checked_mul(req.copies as usize)
+        .and_then(|n| n.checked_add(sep_bytes))
+        .filter(|&n| n <= MAX_PAYLOAD_BYTES)
+        .ok_or_else(|| {
+            HwError::invalid_input_with_hint(
+                format!("expanded text label payload exceeds limit ({MAX_PAYLOAD_BYTES} bytes)"),
+                "Reduce label content or copy count.",
+            )
+        })?;
+    let mut out = String::with_capacity(total);
     for idx in 0..req.copies {
         if idx > 0 {
             out.push('\n');
         }
         out.push_str(&single);
     }
-    out.into_bytes()
+    Ok(out.into_bytes())
 }
 
 /// Build a concise human-readable preview summarizing the label layout and command output.

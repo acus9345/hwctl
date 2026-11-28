@@ -10,8 +10,8 @@ use hwctl_core::device::{resolve_device_for_kind, DeviceKind, DeviceSummary};
 use hwctl_core::envelope::{HwError, HwResult};
 use hwctl_core::registry::{lookup_usb_device, lookup_usb_vendor};
 use hwctl_core::safety::{
-    format_payload_preview, usb_class_name, validate_timeout_ms, ActionPreview, ApplyMode,
-    SafetyCheck, UsbClassDescriptor, UsbSafetyPolicy,
+    check_protected_tunnel_names, format_payload_preview, usb_class_name, validate_timeout_ms,
+    ActionPreview, ApplyMode, SafetyCheck, UsbClassDescriptor, UsbSafetyPolicy,
 };
 use hwctl_core::traits::{
     UsbBackend, UsbBusNode, UsbConfigurationInfo, UsbControlRequest, UsbControlResult,
@@ -24,9 +24,6 @@ use crate::nusb_transport::NusbTransport;
 
 /// Maximum bytes included in human-readable payload previews.
 const MAX_PREVIEW_BYTES: usize = 64;
-
-/// Protected tunnel/proxy keywords enforced unconditionally (ADR-006).
-const PROTECTED_TUNNEL_KEYWORDS: &[&str] = &["sing-box", "singbox", "wintun", "tap-windows"];
 
 /// Direction decoded from bit 7 of a USB `bmRequestType` byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +186,12 @@ impl UsbBackend for NusbBackend {
         validate_read_request(req)?;
 
         let device = self.resolve_target(&req.target)?;
+        // Unconditional ADR-006 tunnel/proxy protection even on reads (claiming an
+        // interface can disrupt an active tunnel driver).
+        let detail = self.inspect_best_effort(&device);
+        let all_strings = collect_device_strings(&device, detail.as_ref());
+        check_protected_tunnel_names(&device.id, &all_strings)?;
+
         let mut data =
             self.transport
                 .read_endpoint(&device, req.interface, req.endpoint, req.length, timeout)?;
@@ -525,6 +528,50 @@ fn collect_config_interface_classes(
     classes
 }
 
+fn collect_device_strings<'a>(
+    device: &'a UsbDeviceInfo,
+    detail: Option<&'a UsbDeviceDetail>,
+) -> Vec<&'a str> {
+    let mut all_strings: Vec<&str> = Vec::new();
+    if let Some(s) = device.product.as_deref() {
+        all_strings.push(s);
+    }
+    if let Some(s) = device.manufacturer.as_deref() {
+        all_strings.push(s);
+    }
+    if let Some(s) = device.known_product.as_deref() {
+        all_strings.push(s);
+    }
+    if let Some(s) = device.known_vendor.as_deref() {
+        all_strings.push(s);
+    }
+    if let Some(d) = detail {
+        if let Some(s) = d.device.product.as_deref() {
+            all_strings.push(s);
+        }
+        if let Some(s) = d.device.manufacturer.as_deref() {
+            all_strings.push(s);
+        }
+        if let Some(s) = d.device.known_product.as_deref() {
+            all_strings.push(s);
+        }
+        if let Some(s) = d.device.known_vendor.as_deref() {
+            all_strings.push(s);
+        }
+        for cfg in &d.configurations {
+            if let Some(s) = cfg.description.as_deref() {
+                all_strings.push(s);
+            }
+            for iface in &cfg.interfaces {
+                if let Some(s) = iface.description.as_deref() {
+                    all_strings.push(s);
+                }
+            }
+        }
+    }
+    all_strings
+}
+
 fn evaluate_safety_policy(
     device: &UsbDeviceInfo,
     detail: Option<&UsbDeviceDetail>,
@@ -552,50 +599,8 @@ fn evaluate_safety_policy(
     }
 
     // Check unconditional ADR-006 protection across every descriptive string on the device.
-    let mut all_strings: Vec<&str> = Vec::new();
-    if let Some(s) = device.product.as_deref() {
-        all_strings.push(s);
-    }
-    if let Some(s) = device.manufacturer.as_deref() {
-        all_strings.push(s);
-    }
-    if let Some(s) = device.known_product.as_deref() {
-        all_strings.push(s);
-    }
-    if let Some(d) = detail {
-        if let Some(s) = d.device.product.as_deref() {
-            all_strings.push(s);
-        }
-        if let Some(s) = d.device.manufacturer.as_deref() {
-            all_strings.push(s);
-        }
-        for cfg in &d.configurations {
-            if let Some(s) = cfg.description.as_deref() {
-                all_strings.push(s);
-            }
-            for iface in &cfg.interfaces {
-                if let Some(s) = iface.description.as_deref() {
-                    all_strings.push(s);
-                }
-            }
-        }
-    }
-
-    for text in &all_strings {
-        let lower = text.to_ascii_lowercase();
-        for forbidden in PROTECTED_TUNNEL_KEYWORDS {
-            if lower.contains(forbidden) {
-                return Err(HwError::device_blocked(
-                    &device.id,
-                    format!("protected tunnel/network adapter '{text}' cannot be modified"),
-                    Some(
-                        "Tunnel and proxy adapters are permanently protected by safety policy (ADR-006)."
-                            .to_string(),
-                    ),
-                ));
-            }
-        }
-    }
+    let all_strings = collect_device_strings(device, detail);
+    check_protected_tunnel_names(&device.id, &all_strings)?;
 
     let product_name = device
         .product
@@ -603,6 +608,7 @@ fn evaluate_safety_policy(
         .or_else(|| detail.and_then(|d| d.device.product.as_deref()));
 
     policy.check_device(&device.id, device_desc, &all_interfaces, product_name)?;
+    policy.check_network_adapter_names(&device.id, &all_strings)?;
 
     let mut checks = vec![SafetyCheck::pass(
         "adr_006_tunnel_guard",
@@ -610,11 +616,22 @@ fn evaluate_safety_policy(
     )];
 
     if allow_system_device {
+        let override_summary = if device.device_class == 0x00 && !all_interfaces.is_empty() {
+            let mut iface_labels: Vec<String> = Vec::new();
+            for iface in &all_interfaces {
+                let label = format!("0x{:02x} ({})", iface.class, usb_class_name(iface.class));
+                if !iface_labels.contains(&label) {
+                    iface_labels.push(label);
+                }
+            }
+            format!("interface class(es) {}", iface_labels.join(", "))
+        } else {
+            format!("class 0x{:02x} ({})", device.device_class, device.class_name)
+        };
         checks.push(SafetyCheck::pass(
             "usb_class_policy",
             format!(
-                "System device class override (--allow-system-device) active for class 0x{:02x} ({}).",
-                device.device_class, device.class_name
+                "System device class override (--allow-system-device) active for {override_summary}."
             ),
         ));
     } else {

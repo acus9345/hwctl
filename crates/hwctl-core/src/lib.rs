@@ -22,10 +22,11 @@ pub use registry::{
     resolve_gatt_uuid, DecodedGattValue, GattEntry, GattKind, KnownUsbDevice, UsbDeviceCategory,
 };
 pub use safety::{
-    decode_base64_bytes, decode_hex_bytes, format_payload_preview, usb_class_name,
-    validate_timeout_ms, ActionPreview, ApplyMode, SafetyCheck, UsbClassDescriptor,
-    UsbSafetyPolicy, DEFAULT_BLE_SUBSCRIBE_TIMEOUT_MS, DEFAULT_BLE_TIMEOUT_MS,
-    DEFAULT_FLASH_TIMEOUT_MS, DEFAULT_IO_TIMEOUT_MS, MAX_TIMEOUT_MS,
+    check_protected_tunnel_names, decode_base64_bytes, decode_hex_bytes, format_payload_preview,
+    usb_class_name, validate_timeout_ms, ActionPreview, ApplyMode, SafetyCheck, UsbClassDescriptor,
+    UsbSafetyPolicy, BLOCKED_NETWORK_KEYWORDS, DEFAULT_BLE_SUBSCRIBE_TIMEOUT_MS,
+    DEFAULT_BLE_TIMEOUT_MS, DEFAULT_FLASH_TIMEOUT_MS, DEFAULT_IO_TIMEOUT_MS, MAX_TIMEOUT_MS,
+    PROTECTED_TUNNEL_KEYWORDS,
 };
 pub use sensor::{parse_sensor_payload, ParseMode, ParsedSensorPayload, SensorReading};
 pub use traits::{BleBackend, PrinterBackend, SerialBackend, UsbBackend};

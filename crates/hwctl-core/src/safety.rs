@@ -203,10 +203,46 @@ pub fn usb_class_name(class: u8) -> &'static str {
     }
 }
 
+/// Protected tunnel/proxy adapter substrings enforced unconditionally (ADR-006).
+pub const PROTECTED_TUNNEL_KEYWORDS: &[&str] = &["sing-box", "singbox", "wintun", "tap-windows"];
+
+/// Network adapter descriptive keywords blocked by default unless `--allow-system-device` is set.
+pub const BLOCKED_NETWORK_KEYWORDS: &[&str] = &[
+    "ethernet",
+    "rndis",
+    "wi-fi",
+    "wifi",
+    "wlan",
+    "network adapter",
+    "lan adapter",
+];
+
+/// Unconditionally reject any device whose descriptive strings match protected
+/// tunnel/proxy keywords (ADR-006). Applies to both reads and writes.
+pub fn check_protected_tunnel_names(device_label: &str, names: &[&str]) -> HwResult<()> {
+    for name in names {
+        let lower = name.to_ascii_lowercase();
+        for forbidden in PROTECTED_TUNNEL_KEYWORDS {
+            if lower.contains(forbidden) {
+                return Err(HwError::device_blocked(
+                    device_label,
+                    format!("protected tunnel/network adapter '{name}' cannot be modified"),
+                    Some(
+                        "Tunnel and proxy adapters are permanently protected by safety policy (ADR-006)."
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Guardrail policy for raw USB writes and control transfers.
 ///
 /// By default blocks HID input devices (keyboards/mice), USB hubs, audio devices,
-/// and network/wireless adapters unless `allow_system_device` is set.
+/// network/wireless adapters, and interface-defined (`0x00`) devices with no
+/// enumerated interfaces unless `allow_system_device` is set.
 /// Protected tunnel/proxy adapters (e.g. `sing-box`, `wintun`, `tap-windows`) are
 /// unconditionally blocked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -244,6 +280,27 @@ impl UsbSafetyPolicy {
         Ok(())
     }
 
+    /// Check descriptive strings against [`BLOCKED_NETWORK_KEYWORDS`] unless
+    /// `allow_system_device` is set.
+    pub fn check_network_adapter_names(&self, device_label: &str, names: &[&str]) -> HwResult<()> {
+        if self.allow_system_device {
+            return Ok(());
+        }
+        for name in names {
+            let lower = name.to_ascii_lowercase();
+            for keyword in BLOCKED_NETWORK_KEYWORDS {
+                if lower.contains(keyword) {
+                    return Err(HwError::device_blocked(
+                        device_label,
+                        format!("network adapter '{name}' is blocked by default"),
+                        Some("Pass --allow-system-device only if you intentionally want raw USB access to a network device.".to_string()),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Validate a USB device descriptor, all its interface descriptors, and optional
     /// product/manufacturer strings before raw writes or control transfers.
     pub fn check_device(
@@ -255,20 +312,19 @@ impl UsbSafetyPolicy {
     ) -> HwResult<()> {
         // Unconditional protection for tunnel/proxy adapters (ADR-006).
         if let Some(name) = product_name {
-            let lower = name.to_ascii_lowercase();
-            for forbidden in ["sing-box", "singbox", "wintun", "tap-windows"] {
-                if lower.contains(forbidden) {
-                    return Err(HwError::device_blocked(
-                        device_label,
-                        format!("protected tunnel/network adapter '{name}' cannot be modified"),
-                        Some("Tunnel and proxy adapters are permanently protected by safety policy.".to_string()),
-                    ));
-                }
-            }
+            check_protected_tunnel_names(device_label, &[name])?;
         }
 
         if self.allow_system_device {
             return Ok(());
+        }
+
+        if device_desc.class == 0x00 && interfaces.is_empty() {
+            return Err(HwError::device_blocked(
+                device_label,
+                "USB device uses interface-defined class (0x00) but no interface descriptors were enumerated (fail-closed)",
+                Some("Pass --allow-system-device only if you verified this device is not a HID, hub, audio, or network device.".to_string()),
+            ));
         }
 
         if device_desc.class != 0x00 {
@@ -290,24 +346,7 @@ impl UsbSafetyPolicy {
         }
 
         if let Some(name) = product_name {
-            let lower = name.to_ascii_lowercase();
-            for keyword in [
-                "ethernet",
-                "rndis",
-                "wi-fi",
-                "wifi",
-                "wlan",
-                "network adapter",
-                "lan adapter",
-            ] {
-                if lower.contains(keyword) {
-                    return Err(HwError::device_blocked(
-                        device_label,
-                        format!("network adapter '{name}' is blocked by default"),
-                        Some("Pass --allow-system-device only if you intentionally want raw USB access to a network device.".to_string()),
-                    ));
-                }
-            }
+            self.check_network_adapter_names(device_label, &[name])?;
         }
 
         Ok(())

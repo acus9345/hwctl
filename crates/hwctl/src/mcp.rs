@@ -54,16 +54,10 @@ pub async fn serve_reader_writer<R: BufRead, W: Write>(
             break;
         }
         if buf.len() > MAX_MCP_LINE_BYTES {
-            // Drain remainder of oversized line so framing stays aligned.
+            // Drain remainder of oversized line in bounded zero-allocation chunks
+            // so framing stays aligned without risking OOM.
             if !buf.ends_with(b"\n") {
-                let mut discard = Vec::new();
-                while reader.read_until(b'\n', &mut discard)? > 0 {
-                    let done = discard.ends_with(b"\n");
-                    discard.clear();
-                    if done {
-                        break;
-                    }
-                }
+                drain_until_newline(&mut reader)?;
             }
             let err = jsonrpc_error(
                 Value::Null,
@@ -89,6 +83,23 @@ pub async fn serve_reader_writer<R: BufRead, W: Write>(
     Ok(())
 }
 
+/// Discard remaining bytes of an oversized line using `fill_buf()`/`consume()`
+/// with zero heap allocation until the next newline or EOF.
+fn drain_until_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = available.len();
+        reader.consume(len);
+    }
+}
+
 /// Process a single JSON-RPC 2.0 request or notification line.
 pub async fn handle_jsonrpc_line(line: &str, ctx: &mut AppContext) -> Option<Value> {
     let req: Value = match serde_json::from_str(line) {
@@ -108,7 +119,11 @@ pub async fn handle_jsonrpc_line(line: &str, ctx: &mut AppContext) -> Option<Val
 
     let id = obj.get("id").cloned();
     let Some(method) = obj.get("method").and_then(Value::as_str) else {
-        return id.map(|i| jsonrpc_error(i, -32600, "Missing method"));
+        return Some(jsonrpc_error(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: missing method",
+        ));
     };
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
 

@@ -602,3 +602,80 @@ fn mcp_stdio_initialize_tools_list_and_dry_run_apply_calls() {
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32601);
 }
+
+#[test]
+fn mcp_oversized_line_drains_safely_and_recovers_next_frame_and_invalid_object_returns_32600() {
+    let dir = tempdir().unwrap();
+    let cfg = dir.path().join("config.toml");
+
+    let mut child = Command::new(hwctl_bin())
+        .arg("--config")
+        .arg(&cfg)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn hwctl mcp");
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        // 1. Oversized line > 4 MiB (5 MiB of 'a' + newline)
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..80 {
+            stdin.write_all(&chunk).unwrap();
+        }
+        stdin.write_all(b"\n").unwrap();
+
+        // 2. Invalid JSON-RPC object with no method and no id -> must return -32600 with id: null
+        writeln!(stdin, "{{}}").unwrap();
+
+        // 3. Valid ping request immediately after -> proves framing recovered cleanly
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": 99, "method": "ping" })
+        )
+        .unwrap();
+    }
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "hwctl mcp failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let responses: Vec<Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("invalid JSON-RPC response line"))
+        .collect();
+
+    assert_eq!(responses.len(), 3);
+    assert_eq!(responses[0]["id"], Value::Null);
+    assert_eq!(responses[0]["error"]["code"], -32600);
+    assert_eq!(responses[1]["id"], Value::Null);
+    assert_eq!(responses[1]["error"]["code"], -32600);
+    assert_eq!(responses[2]["id"], 99);
+    assert_eq!(responses[2]["result"], json!({}));
+}
+
+#[test]
+fn cli_list_ble_adapter_id_is_not_double_prefixed() {
+    let dir = tempdir().unwrap();
+    let cfg = dir.path().join("config.toml");
+
+    let out = run_hwctl(&["list", "--kind", "ble", "--json"], Some(&cfg), &[]);
+    assert!(out.status.success());
+    let json = parse_stdout_json(&out);
+    let devices = json["data"].as_array().unwrap();
+    for dev in devices {
+        let id = dev["id"].as_str().unwrap();
+        assert!(
+            !id.contains("ble-adapter:"),
+            "BLE adapter ID should not be double-prefixed: {id}"
+        );
+    }
+}

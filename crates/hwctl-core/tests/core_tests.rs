@@ -386,6 +386,24 @@ fn usb_safety_policy_blocks_system_classes_and_allows_dev_boards() {
         .unwrap_err();
     assert_eq!(err.code(), "DEVICE_BLOCKED");
 
+    // Interface-defined class 0x00 with empty interface descriptors fails closed by default
+    let err = strict
+        .check_device("usb:unknown", iface_defined, &[], Some("Mystery Device"))
+        .unwrap_err();
+    assert_eq!(err.code(), "DEVICE_BLOCKED");
+    assert!(permissive
+        .check_device("usb:unknown", iface_defined, &[], Some("Mystery Device"))
+        .is_ok());
+
+    // Multi-string network keyword helper catches manufacturer/description keywords
+    let err = strict
+        .check_network_adapter_names("usb:nic", &["Generic USB", "Realtek Ethernet Controller"])
+        .unwrap_err();
+    assert_eq!(err.code(), "DEVICE_BLOCKED");
+    assert!(permissive
+        .check_network_adapter_names("usb:nic", &["Generic USB", "Realtek Ethernet Controller"])
+        .is_ok());
+
     assert_eq!(usb_class_name(0x03), "HID (Human Interface Device)");
     assert_eq!(usb_class_name(0x07), "Printer");
 }

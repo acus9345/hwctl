@@ -31,6 +31,12 @@ const DEFAULT_RESET_PULSE: Duration = Duration::from_millis(50);
 const MAX_READ_SLICE: Duration = Duration::from_millis(50);
 /// Chunk size for unbounded / `max_bytes`-only reads.
 const CHUNK_READ_SIZE: usize = 1024;
+/// Hard cap on unbounded `serial read` buffers when `max_bytes` is `None` (16 MiB).
+const MAX_UNBOUNDED_READ_BYTES: usize = 16 * 1024 * 1024;
+/// Sliding tail window scanned for `--until` regex to avoid O(N^2) rescans.
+const REGEX_SCAN_TAIL_BYTES: usize = 16 * 1024;
+/// Maximum wire bytes embedded in `preview.details["raw_hex"]`.
+const MAX_PREVIEW_HEX_BYTES: usize = 256;
 /// Default baud rate used when opening a port for `dtr-rts` reset.
 const DEFAULT_RESET_BAUD: u32 = 115_200;
 /// Standard bootloader-entry touch baud rate (Arduino Leonardo / RP2040 / SAMD).
@@ -156,6 +162,16 @@ impl SerialBackend for SerialPortBackend {
         let wire_bytes = build_wire_payload(&req.payload, req.newline);
         let target_id = DeviceSummary::canonical_id(DeviceKind::Serial, &port);
 
+        let raw_hex_preview = if wire_bytes.len() > MAX_PREVIEW_HEX_BYTES {
+            format!(
+                "{}... (+{} bytes)",
+                hex::encode(&wire_bytes[..MAX_PREVIEW_HEX_BYTES]),
+                wire_bytes.len() - MAX_PREVIEW_HEX_BYTES
+            )
+        } else {
+            hex::encode(&wire_bytes)
+        };
+
         let preview = ActionPreview::new(
             "serial.write",
             &target_id,
@@ -178,7 +194,7 @@ impl SerialBackend for SerialPortBackend {
         ))
         .with_detail("baud_rate", json!(req.baud_rate))
         .with_detail("newline", json!(req.newline))
-        .with_detail("raw_hex", json!(hex::encode(&wire_bytes)));
+        .with_detail("raw_hex", json!(raw_hex_preview));
 
         if mode.is_dry_run() {
             return Ok(SerialWriteResult {
@@ -520,6 +536,7 @@ fn read_bounded_from_stream(
     } else if max_lines == Some(0) {
         "max_lines".to_string()
     } else {
+        let effective_max_bytes = max_bytes.unwrap_or(MAX_UNBOUNDED_READ_BYTES);
         let precise_stop = max_lines.is_some() || until_regex.is_some();
         let mut chunk = [0u8; CHUNK_READ_SIZE];
 
@@ -529,6 +546,15 @@ fn read_bounded_from_stream(
                 break "timeout".to_string();
             }
 
+            let remaining_cap = effective_max_bytes.saturating_sub(buffer.len());
+            if remaining_cap == 0 {
+                break if max_bytes.is_some() {
+                    "max_bytes".to_string()
+                } else {
+                    "max_buffer_cap".to_string()
+                };
+            }
+
             let remaining_budget = deadline.saturating_duration_since(now);
             let slice_timeout = remaining_budget.min(MAX_READ_SLICE).max(Duration::from_millis(1));
             let _ = stream.set_timeout(slice_timeout);
@@ -536,10 +562,7 @@ fn read_bounded_from_stream(
             let want = if precise_stop {
                 1
             } else {
-                match max_bytes {
-                    Some(limit) => (limit - buffer.len()).min(CHUNK_READ_SIZE),
-                    None => CHUNK_READ_SIZE,
-                }
+                remaining_cap.min(CHUNK_READ_SIZE)
             };
 
             match stream.read(&mut chunk[..want]) {
@@ -550,7 +573,8 @@ fn read_bounded_from_stream(
                     lines_seen += received.iter().filter(|&&b| b == b'\n').count();
 
                     if let Some(re) = until_regex {
-                        let text = String::from_utf8_lossy(&buffer);
+                        let start = buffer.len().saturating_sub(REGEX_SCAN_TAIL_BYTES);
+                        let text = String::from_utf8_lossy(&buffer[start..]);
                         if re.is_match(&text) {
                             break "until_regex".to_string();
                         }
@@ -562,10 +586,12 @@ fn read_bounded_from_stream(
                         }
                     }
 
-                    if let Some(limit) = max_bytes {
-                        if buffer.len() >= limit {
-                            break "max_bytes".to_string();
-                        }
+                    if buffer.len() >= effective_max_bytes {
+                        break if max_bytes.is_some() {
+                            "max_bytes".to_string()
+                        } else {
+                            "max_buffer_cap".to_string()
+                        };
                     }
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {

@@ -668,6 +668,86 @@ fn win32_status_and_job_flag_decoders() {
     );
 }
 
+#[test]
+fn code128_escaping_empty_qr_and_payload_cap() {
+    // ZPL Code128 escapes '>' as '>0' and combines with '^FH\' when '^' is present
+    let zpl = compose_label(&LabelRequest {
+        target: "file://out.zpl".into(),
+        language: PrinterLanguage::Zpl,
+        title: None,
+        lines: vec![],
+        barcode: Some("A>B^C".into()),
+        qr: None,
+        width_mm: 50,
+        height_mm: 30,
+        copies: 1,
+        cut: false,
+    })
+    .unwrap();
+    let zpl_text = String::from_utf8(zpl.bytes).unwrap();
+    assert!(
+        zpl_text.contains("^FH\\^FDA>0B\\5EC^FS"),
+        "unexpected ZPL Code128 output:\n{zpl_text}"
+    );
+
+    // ESC/POS Code128 escapes '{' as '{{' and adjusts total_len byte
+    let esc = compose_label(&LabelRequest {
+        target: "file://out.bin".into(),
+        language: PrinterLanguage::EscPos,
+        title: None,
+        lines: vec![],
+        barcode: Some("A{B".into()),
+        qr: None,
+        width_mm: 50,
+        height_mm: 30,
+        copies: 1,
+        cut: false,
+    })
+    .unwrap();
+    // GS k 73 <len=6> { B A { { B   (prefix "{B" = 2 + escaped "A{{B" = 4 => 6)
+    let expected_seq = [0x1D, 0x6B, 73, 6, b'{', b'B', b'A', b'{', b'{', b'B'];
+    assert!(
+        esc.bytes.windows(expected_seq.len()).any(|w| w == expected_seq),
+        "expected escaped ESC/POS Code128 sequence in {:02x?}",
+        esc.bytes
+    );
+
+    // Empty --qr rejected even when --title is populated
+    assert!(matches!(
+        compose_label(&LabelRequest {
+            target: "file://out.zpl".into(),
+            language: PrinterLanguage::Zpl,
+            title: Some("Valid Title".into()),
+            lines: vec![],
+            barcode: None,
+            qr: Some("   ".into()),
+            width_mm: 50,
+            height_mm: 30,
+            copies: 1,
+            cut: false,
+        }),
+        Err(HwError::InvalidInput { .. })
+    ));
+
+    // Composed label exceeding MAX_PAYLOAD_BYTES is rejected before allocating copies
+    let huge_line = "X".repeat(100_000);
+    assert!(matches!(
+        compose_label(&LabelRequest {
+            target: "file://out.txt".into(),
+            language: PrinterLanguage::Text,
+            title: Some("Huge".into()),
+            lines: vec![huge_line],
+            barcode: None,
+            qr: None,
+            width_mm: 50,
+            height_mm: 30,
+            copies: 1_000, // ~100 MiB > 64 MiB MAX_PAYLOAD_BYTES
+            cut: false,
+        }),
+        Err(HwError::InvalidInput { .. })
+    ));
+}
+
 // ============================================================================
 // Read-Only Live OS Print Spooler Smoke Test
 // ============================================================================

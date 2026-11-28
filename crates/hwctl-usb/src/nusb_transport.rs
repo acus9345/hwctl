@@ -528,8 +528,11 @@ fn find_endpoint_transfer_type(
         })
 }
 
+/// Maximum USB IN read transfer buffer allocation (64 MiB).
+pub const MAX_USB_READ_BYTES: usize = 64 * 1024 * 1024;
+
 /// Round an IN transfer request length up to a nonzero multiple of `max_packet_size`
-/// as required by `nusb::Endpoint::submit`, bounded to `u32::MAX` so `Buffer::new` cannot panic.
+/// as required by `nusb::Endpoint::submit`, bounded to [`MAX_USB_READ_BYTES`].
 pub(crate) fn align_in_length(length: usize, max_packet_size: usize) -> HwResult<usize> {
     if length == 0 {
         return Err(HwError::invalid_input("USB read length must be greater than 0"));
@@ -541,10 +544,9 @@ pub(crate) fn align_in_length(length: usize, max_packet_size: usize) -> HwResult
             "requested USB read length ({length}) overflows packet alignment (max_packet_size={mps})"
         ))
     })?;
-    if u32::try_from(aligned).is_err() {
+    if aligned > MAX_USB_READ_BYTES || u32::try_from(aligned).is_err() {
         return Err(HwError::invalid_input(format!(
-            "aligned USB read length ({aligned}) exceeds maximum transfer buffer size ({})",
-            u32::MAX
+            "aligned USB read length ({aligned}) exceeds maximum transfer buffer size ({MAX_USB_READ_BYTES} bytes)"
         )));
     }
     Ok(aligned)
@@ -632,5 +634,13 @@ mod tests {
             align_in_length(usize::MAX, 64),
             Err(HwError::InvalidInput { .. })
         ));
+        assert!(matches!(
+            align_in_length(super::MAX_USB_READ_BYTES + 1, 64),
+            Err(HwError::InvalidInput { .. })
+        ));
+        assert_eq!(
+            align_in_length(super::MAX_USB_READ_BYTES, 64).unwrap(),
+            super::MAX_USB_READ_BYTES
+        );
     }
 }
