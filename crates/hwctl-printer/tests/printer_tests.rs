@@ -16,7 +16,10 @@ use hwctl_core::traits::{
     PrinterLanguage, PrinterStatus,
 };
 use hwctl_printer::label::compose_label;
-use hwctl_printer::spooler::{decode_win32_job_status, decode_win32_printer_status, Spooler};
+use hwctl_printer::spooler::{
+    decode_win32_job_status, decode_win32_printer_status, is_cups_no_destinations,
+    parse_cups_printers, Spooler,
+};
 use hwctl_printer::transport::{PrinterTarget, DEFAULT_TCP_PRINTER_PORT};
 use hwctl_printer::SystemPrinterBackend;
 use tempfile::tempdir;
@@ -753,11 +756,53 @@ fn code128_escaping_empty_qr_and_payload_cap() {
 // ============================================================================
 
 #[test]
+fn cups_no_destinations_and_parser_work_cross_platform() {
+    assert!(is_cups_no_destinations("lpstat: No destinations added."));
+    assert!(is_cups_no_destinations(
+        "'lpstat' exited with exit status: 1: lpstat: No destinations added."
+    ));
+    assert!(!is_cups_no_destinations(
+        "'lpstat' exited with exit status: 1: lpstat: Unable to connect to server."
+    ));
+
+    let list_out = "\
+printer Zebra_ZD420 is idle.  enabled since Mon 01 Dec 2026 09:00:00 AM UTC
+printer Office_Laser printing Office_Laser-42.  enabled since Mon 01 Dec 2026 09:01:00 AM UTC
+printer Old_Thermal disabled since Sun 30 Nov 2026 04:00:00 PM UTC -
+\treason unknown
+";
+    let default_out = "system default destination: Zebra_ZD420\n";
+    let printers = parse_cups_printers(list_out, default_out);
+    assert_eq!(printers.len(), 3);
+
+    assert_eq!(printers[0].id, "printer:Zebra_ZD420");
+    assert_eq!(printers[0].status, "ready");
+    assert!(printers[0].is_default);
+
+    assert_eq!(printers[1].id, "printer:Office_Laser");
+    assert_eq!(printers[1].status, "printing");
+    assert!(!printers[1].is_default);
+
+    assert_eq!(printers[2].id, "printer:Old_Thermal");
+    assert_eq!(printers[2].status, "disabled");
+    assert!(!printers[2].is_default);
+
+    let empty = parse_cups_printers("", "no system default destination\n");
+    assert!(empty.is_empty());
+}
+
+#[test]
 fn live_readonly_list_printers_smoke() {
     let backend = SystemPrinterBackend::new();
-    let printers = backend
-        .list_printers()
-        .expect("read-only live list_printers should succeed");
+    let printers = match backend.list_printers() {
+        Ok(printers) => printers,
+        Err(HwError::Unsupported { .. }) => return,
+        Err(HwError::Backend { subsystem, .. }) if subsystem == "printer" => {
+            // Headless CI runners without a running CUPS daemon may fail `lpstat` with a backend error.
+            return;
+        }
+        Err(other) => panic!("unexpected error from live list_printers smoke test: {other:?}"),
+    };
 
     for printer in &printers {
         assert!(

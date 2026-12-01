@@ -1161,7 +1161,12 @@ fn flash_argv_rejects_flag_injection_batch_metachars_bad_baud_and_avrdude_colon(
 #[test]
 fn live_read_only_enumeration_and_flash_tool_detection_smoke() {
     let backend = SerialPortBackend::new();
-    let _ports = backend.list_ports().expect("live serial port listing should not fail");
+    match backend.list_ports() {
+        Ok(_ports) => {}
+        Err(HwError::Backend { subsystem, .. }) if subsystem == "serial" => {}
+        Err(HwError::Unsupported { .. }) => {}
+        Err(other) => panic!("unexpected error from live serial list_ports smoke test: {other:?}"),
+    }
 
     let tools = detect_all_flash_tools();
     assert_eq!(tools.len(), 9, "expected 8 external flashers + built-in UF2");

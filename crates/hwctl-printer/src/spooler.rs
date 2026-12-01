@@ -1,6 +1,7 @@
 //! OS print spooler abstraction with native Win32 Print Spooler implementation
 //! (`Win32::Graphics::Printing`) and a `#[cfg(not(windows))]` CUPS/`lp` fallback.
 
+use hwctl_core::device::{DeviceKind, DeviceSummary};
 use hwctl_core::envelope::HwResult;
 use hwctl_core::traits::{PrintJobInfo, PrinterInfo, PrinterStatus};
 
@@ -131,6 +132,52 @@ pub fn decode_win32_job_status(status_bits: u32, custom_status: Option<&str>) ->
     } else {
         matched.join(",")
     }
+}
+
+/// Returns `true` when CUPS `lpstat` reports that no printer destinations are configured.
+///
+/// Exposed as pure Rust so it can be unit-tested on all platforms.
+pub fn is_cups_no_destinations(output: &str) -> bool {
+    output.to_ascii_lowercase().contains("no destinations added")
+}
+
+/// Parse `lpstat -p` and `lpstat -d` stdout into canonical [`PrinterInfo`] entries.
+///
+/// Exposed as pure Rust so it can be unit-tested on all platforms.
+pub fn parse_cups_printers(list_out: &str, default_out: &str) -> Vec<PrinterInfo> {
+    let default_name = default_out
+        .lines()
+        .find_map(|line| line.split_once(':').map(|(_, rhs)| rhs.trim().to_string()));
+
+    let mut printers = Vec::new();
+    for line in list_out.lines() {
+        // Format: "printer <name> is idle. ..." or "printer <name> disabled ..."
+        let Some(rest) = line.strip_prefix("printer ") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let status = if line.contains("disabled") {
+            "disabled"
+        } else if line.contains("printing") {
+            "printing"
+        } else {
+            "ready"
+        };
+        printers.push(PrinterInfo {
+            id: DeviceSummary::canonical_id(DeviceKind::Printer, name),
+            name: name.to_string(),
+            driver: None,
+            port: None,
+            status: status.to_string(),
+            is_default: default_name.as_deref() == Some(name),
+            is_shared: false,
+            location: None,
+        });
+    }
+    printers
 }
 
 #[cfg(windows)]
@@ -614,11 +661,10 @@ mod unix {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
-    use hwctl_core::device::{DeviceKind, DeviceSummary};
     use hwctl_core::envelope::{HwError, HwResult};
     use hwctl_core::traits::{PrintJobInfo, PrinterInfo, PrinterStatus};
 
-    use super::Spooler;
+    use super::{is_cups_no_destinations, parse_cups_printers, Spooler};
 
     /// CUPS / `lp` CLI fallback for Linux and macOS.
     pub struct CupsSpooler;
@@ -649,9 +695,14 @@ mod unix {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detail = if stderr.is_empty() {
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            } else {
+                stderr
+            };
             return Err(HwError::backend(
                 "printer",
-                format!("'{bin}' exited with {}: {stderr}", output.status),
+                format!("'{bin}' exited with {}: {detail}", output.status),
             ));
         }
 
@@ -665,40 +716,14 @@ mod unix {
 
         fn list_printers(&self) -> HwResult<Vec<PrinterInfo>> {
             let default_out = run_cmd("lpstat", &["-d"]).unwrap_or_default();
-            let default_name = default_out
-                .lines()
-                .find_map(|line| line.split_once(':').map(|(_, rhs)| rhs.trim().to_string()));
-
-            let list_out = run_cmd("lpstat", &["-p"])?;
-            let mut printers = Vec::new();
-            for line in list_out.lines() {
-                // Format: "printer <name> is idle. ..." or "printer <name> disabled ..."
-                let Some(rest) = line.strip_prefix("printer ") else {
-                    continue;
-                };
-                let mut parts = rest.split_whitespace();
-                let Some(name) = parts.next() else {
-                    continue;
-                };
-                let status = if line.contains("disabled") {
-                    "disabled"
-                } else if line.contains("printing") {
-                    "printing"
-                } else {
-                    "ready"
-                };
-                printers.push(PrinterInfo {
-                    id: DeviceSummary::canonical_id(DeviceKind::Printer, name),
-                    name: name.to_string(),
-                    driver: None,
-                    port: None,
-                    status: status.to_string(),
-                    is_default: default_name.as_deref() == Some(name),
-                    is_shared: false,
-                    location: None,
-                });
-            }
-            Ok(printers)
+            let list_out = match run_cmd("lpstat", &["-p"]) {
+                Ok(out) => out,
+                Err(HwError::Backend { ref message, .. }) if is_cups_no_destinations(message) => {
+                    return Ok(Vec::new());
+                }
+                Err(err) => return Err(err),
+            };
+            Ok(parse_cups_printers(&list_out, &default_out))
         }
 
         fn status(&self, printer_name: &str) -> HwResult<PrinterStatus> {

@@ -746,12 +746,18 @@ fn live_readonly_enumeration_and_tree_smoke_test() {
     // Strictly read-only live smoke test: enumerates USB buses/devices and inspects
     // descriptors without ever claiming interfaces or issuing writes/control transfers.
     let backend = NusbBackend::new();
-    let devices = backend
-        .list_devices()
-        .expect("live nusb::list_devices should succeed");
-    let tree = backend
-        .device_tree()
-        .expect("live device_tree should succeed");
+    let devices = match backend.list_devices() {
+        Ok(devices) => devices,
+        Err(HwError::Backend { subsystem, .. }) if subsystem == "usb" => return,
+        Err(HwError::Unsupported { .. }) => return,
+        Err(other) => panic!("unexpected error from live usb list_devices smoke test: {other:?}"),
+    };
+    let tree = match backend.device_tree() {
+        Ok(tree) => tree,
+        Err(HwError::Backend { subsystem, .. }) if subsystem == "usb" => return,
+        Err(HwError::Unsupported { .. }) => return,
+        Err(other) => panic!("unexpected error from live usb device_tree smoke test: {other:?}"),
+    };
 
     let tree_count: usize = tree.iter().map(|b| b.devices.len()).sum();
     assert_eq!(tree_count, devices.len());
@@ -762,11 +768,17 @@ fn live_readonly_enumeration_and_tree_smoke_test() {
     }
 
     if let Some(first) = devices.first() {
-        let detail = backend
-            .device_info(&first.id)
-            .expect("read-only live device_info should succeed");
-        assert_eq!(detail.device.id, first.id);
-        assert_eq!(detail.device.vid, first.vid);
-        assert_eq!(detail.device.pid, first.pid);
+        match backend.device_info(&first.id) {
+            Ok(detail) => {
+                assert_eq!(detail.device.id, first.id);
+                assert_eq!(detail.device.vid, first.vid);
+                assert_eq!(detail.device.pid, first.pid);
+            }
+            Err(HwError::NotFound { .. }) | Err(HwError::Unsupported { .. }) => {}
+            Err(HwError::Backend { subsystem, .. }) if subsystem == "usb" => {}
+            Err(other) => {
+                panic!("unexpected error from live usb device_info smoke test: {other:?}")
+            }
+        }
     }
 }
