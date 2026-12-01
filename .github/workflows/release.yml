@@ -165,6 +165,7 @@ jobs:
 
   github-release:
     needs: [test, build, publish]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

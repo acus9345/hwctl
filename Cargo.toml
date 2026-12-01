@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 authors = ["acus9345"]
@@ -20,11 +20,11 @@ homepage = "https://github.com/acus9345/hwctl"
 readme = "README.md"
 
 [workspace.dependencies]
-hwctl-core = { version = "0.1.0", path = "crates/hwctl-core" }
-hwctl-serial = { version = "0.1.0", path = "crates/hwctl-serial" }
-hwctl-usb = { version = "0.1.0", path = "crates/hwctl-usb" }
-hwctl-ble = { version = "0.1.0", path = "crates/hwctl-ble" }
-hwctl-printer = { version = "0.1.0", path = "crates/hwctl-printer" }
+hwctl-core = { version = "0.1.1", path = "crates/hwctl-core" }
+hwctl-serial = { version = "0.1.1", path = "crates/hwctl-serial" }
+hwctl-usb = { version = "0.1.1", path = "crates/hwctl-usb" }
+hwctl-ble = { version = "0.1.1", path = "crates/hwctl-ble" }
+hwctl-printer = { version = "0.1.1", path = "crates/hwctl-printer" }
 
 async-trait = "0.1"
 base64 = "0.22"

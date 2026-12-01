@@ -6,6 +6,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-01
+
+### Fixed
+
+- `hwctl-printer`: normalize CUPS `lpstat -p` `"No destinations added"` responses to an empty printer list in `CupsSpooler::list_printers` (fixing `macos-latest` CI runs with no configured printers) and fall back to stdout when stderr is empty.
+- Live hardware smoke tests (`hwctl-ble`, `hwctl-printer`, `hwctl-serial`, `hwctl-usb`): tolerate expected headless-runner `Backend`/`Unsupported` errors (such as missing `org.bluez` D-Bus on `ubuntu-latest`) while preserving strict assertions whenever hardware or daemons are present.
+
+### Changed
+
+- `.github/workflows/release.yml`: ensure `github-release` runs whenever `test` and `build` succeed (`!cancelled() && needs.test.result == 'success' && needs.build.result == 'success'`) so multi-OS binary archives are not blocked if `publish` / OIDC fails.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

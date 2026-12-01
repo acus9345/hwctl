@@ -490,7 +490,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hwctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "hwctl-ble",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "hwctl-ble"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "btleplug",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "hwctl-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "hwctl-printer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hwctl-core",
  "serde_json",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "hwctl-serial"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "hwctl-core",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "hwctl-usb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "hwctl-core",
