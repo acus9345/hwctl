@@ -265,6 +265,25 @@ fn alias_cycle_detection() {
     assert_eq!(err.code(), "INVALID_INPUT");
 }
 
+#[test]
+fn empty_alias_target_and_bare_kind_selectors_return_invalid_input() {
+    let devices = sample_devices();
+    let mut aliases = BTreeMap::new();
+    aliases.insert("blank".into(), "   ".into());
+    aliases.insert("bare_kind".into(), "serial:".into());
+
+    let err = expand_alias("blank", &aliases).unwrap_err();
+    assert_eq!(err.code(), "INVALID_INPUT");
+
+    let err = expand_alias("BLANK", &aliases).unwrap_err();
+    assert_eq!(err.code(), "INVALID_INPUT");
+
+    for bad_selector in ["serial:", "serial:   ", "usb:", "BLE:", "printer:", "blank", "bare_kind"] {
+        let err = resolve_device(bad_selector, &devices, &aliases).unwrap_err();
+        assert_eq!(err.code(), "INVALID_INPUT", "selector: {bad_selector}");
+    }
+}
+
 // ============================================================================
 // Safety Policy & Apply Gate Tests
 // ============================================================================

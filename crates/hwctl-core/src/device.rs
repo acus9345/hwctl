@@ -119,7 +119,7 @@ impl DeviceSelector {
     pub fn parse(input: &str) -> Self {
         let trimmed = input.trim();
         let (kind_filter, remainder) = match trimmed.split_once(':') {
-            Some((prefix, rest)) if !rest.is_empty() => {
+            Some((prefix, rest)) if !rest.trim().is_empty() => {
                 match prefix.to_ascii_lowercase().as_str() {
                     "serial" => (Some(DeviceKind::Serial), rest.trim()),
                     "usb" => (Some(DeviceKind::Usb), rest.trim()),
@@ -177,15 +177,29 @@ pub fn expand_alias(selector: &str, aliases: &BTreeMap<String, String>) -> HwRes
 
     for _ in 0..MAX_ALIAS_DEPTH {
         if let Some(next) = aliases.get(&current) {
-            current = next.trim().to_string();
+            let trimmed = next.trim();
+            if trimmed.is_empty() {
+                return Err(HwError::invalid_input_with_hint(
+                    format!("alias '{current}' resolves to an empty target"),
+                    "Update or remove the empty alias in ~/.hwctl/config.toml.",
+                ));
+            }
+            current = trimmed.to_string();
             continue;
         }
         let mut ci_matches = aliases
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case(&current));
-        if let Some((_, first)) = ci_matches.next() {
+        if let Some((matched_key, first)) = ci_matches.next() {
             if ci_matches.next().is_none() {
-                current = first.trim().to_string();
+                let trimmed = first.trim();
+                if trimmed.is_empty() {
+                    return Err(HwError::invalid_input_with_hint(
+                        format!("alias '{matched_key}' resolves to an empty target"),
+                        "Update or remove the empty alias in ~/.hwctl/config.toml.",
+                    ));
+                }
+                current = trimmed.to_string();
                 continue;
             }
         }
@@ -231,6 +245,18 @@ fn resolve_internal<'a>(
 ) -> HwResult<&'a DeviceSummary> {
     let expanded = expand_alias(selector, aliases)?;
     let parsed = DeviceSelector::parse(&expanded);
+
+    if parsed.query.is_empty()
+        || matches!(
+            parsed.query.to_ascii_lowercase().as_str(),
+            "serial:" | "usb:" | "ble:" | "printer:"
+        )
+    {
+        return Err(HwError::invalid_input_with_hint(
+            format!("device selector '{selector}' is missing a device identifier"),
+            "Provide a device ID, port, address, VID:PID, or alias (e.g. 'serial:COM3' or 'usb:303a:1001').",
+        ));
+    }
 
     if let (Some(expected), Some(actual)) = (expected_kind, parsed.kind_filter) {
         if expected != actual {
