@@ -6,6 +6,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
+### Fixed
+
+- `hwctl-core`: an alias whose target is empty, or only whitespace, now fails with a hint to fix `~/.hwctl/config.toml` instead of resolving to an empty selector.
+- `hwctl-core`: bare kind selectors (`serial:`, `usb:`, `ble:`, `printer:`) and empty queries are rejected as invalid input.
+
 ## [0.1.1] - 2026-12-01
 
 ### Fixed
