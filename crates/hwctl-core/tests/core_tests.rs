@@ -434,6 +434,11 @@ fn timeout_and_payload_helpers() {
     assert_eq!(validate_timeout_ms(2500).unwrap().as_millis(), 2500);
 
     assert_eq!(decode_hex_bytes("0xDE 0xAD:BE-EF").unwrap(), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    assert_eq!(decode_hex_bytes("0x1 0x2,0xA 0xFF").unwrap(), vec![0x01, 0x02, 0x0A, 0xFF]);
+    assert_eq!(decode_hex_bytes("dead beef").unwrap(), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    for ambiguous in ["1 2", "de a d", "0xABC 0xD", "é0"] {
+        assert!(decode_hex_bytes(ambiguous).is_err(), "{ambiguous}");
+    }
     assert!(decode_hex_bytes("abc").is_err());
     assert!(decode_hex_bytes("0x").is_err());
 

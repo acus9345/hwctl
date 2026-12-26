@@ -6,6 +6,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Hex payloads: `0x1 0x2` now means the bytes `01 02`. Single digits were joined across spaces into `12`, so one wrong byte was sent. Other groups with an odd number of digits (`1 2`, `de a d`) are refused.
+
 ## [0.1.2] - 2026-12-21
 
 ### Fixed

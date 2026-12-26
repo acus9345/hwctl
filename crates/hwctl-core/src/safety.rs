@@ -424,12 +424,16 @@ pub fn format_payload_preview(bytes: &[u8], max_bytes: usize) -> String {
 
 /// Decode a hex payload string, tolerating spaces, underscores, colons, hyphens,
 /// and optional `0x` prefixes on tokens or the whole string.
+///
+/// Each token stands for whole bytes: `0x1 0x2` is `01 02`, and other tokens
+/// with an odd number of digits are refused rather than joined with the next.
 pub fn decode_hex_bytes(input: &str) -> HwResult<Vec<u8>> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
 
+    const HINT: &str = "Provide even-length hexadecimal bytes such as 'deadbeef' or '0xDE 0xAD'.";
     let mut cleaned = String::with_capacity(trimmed.len());
     for token in trimmed.split(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '_' | ',')) {
         if token.is_empty() {
@@ -439,20 +443,28 @@ pub fn decode_hex_bytes(input: &str) -> HwResult<Vec<u8>> {
             .strip_prefix("0x")
             .or_else(|| token.strip_prefix("0X"))
             .unwrap_or(token);
+        if body.len() == 1 && body.len() < token.len() {
+            cleaned.push('0');
+        } else if body.len() % 2 != 0 {
+            return Err(HwError::invalid_input_with_hint(
+                format!("invalid hex payload: '{token}' has an odd number of digits"),
+                HINT,
+            ));
+        }
         cleaned.push_str(body);
     }
 
     if cleaned.is_empty() {
         return Err(HwError::invalid_input_with_hint(
             format!("invalid hex payload '{trimmed}'"),
-            "Provide even-length hexadecimal bytes such as 'deadbeef' or '0xDE 0xAD'.",
+            HINT,
         ));
     }
 
     hex::decode(&cleaned).map_err(|e| {
         HwError::invalid_input_with_hint(
             format!("invalid hex payload: {e}"),
-            "Provide even-length hexadecimal bytes such as 'deadbeef' or '0xDE 0xAD'.",
+            HINT,
         )
     })
 }
